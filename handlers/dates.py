@@ -65,31 +65,21 @@ async def suggestdate_start(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         return ConversationHandler.END
 
     context.user_data["suggesting_date_for"] = meetup.id
+    remaining = MAX_DATE_OPTIONS - count
     await update.message.reply_text(
-        "📅 Enter a date and time:\n"
-        "Examples: <code>24 May 7pm</code>, <code>next Saturday 8pm</code>, <code>2026-06-14 19:00</code>",
+        f"📅 Enter one or more dates (comma-separated, up to {remaining} more):\n\n"
+        "<b>Examples:</b>\n"
+        "<code>16 April 7pm</code>\n"
+        "<code>16 April 7pm, 17 April 7pm, 23 April 7pm</code>\n"
+        "<code>next Saturday 8pm</code>\n"
+        "<code>2026-05-24 19:00</code>",
         parse_mode="HTML",
     )
     return DATE_INPUT
 
 
 async def receive_date_input(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
-    text = update.message.text.strip()
-    dt = parse_date_input(text)
-
-    if dt is None:
-        await update.message.reply_text(
-            "❌ Couldn't parse that date. Try something like:\n"
-            "<code>14 Jun 7pm</code> or <code>next Saturday 7:30pm</code>",
-            parse_mode="HTML",
-        )
-        return DATE_INPUT
-
-    if not is_future_date(dt):
-        await update.message.reply_text(
-            "❌ That date is in the past. Please pick a future date."
-        )
-        return DATE_INPUT
+    raw = update.message.text.strip()
 
     db = get_db(context)
     meetup_id = context.user_data.pop("suggesting_date_for", None)
@@ -97,33 +87,67 @@ async def receive_date_input(update: Update, context: ContextTypes.DEFAULT_TYPE)
         await update.message.reply_text("Something went wrong. Please try /suggestdate again.")
         return ConversationHandler.END
 
-    # Double-check the meetup is still active
     meetup = await get_active_meetup(db, update.effective_chat.id)
     if not meetup or meetup.id != meetup_id:
         await update.message.reply_text("The meetup has changed. Please try /suggestdate again.")
         return ConversationHandler.END
 
-    count = await count_date_options(db, meetup_id)
-    if count >= MAX_DATE_OPTIONS:
-        await update.message.reply_text(
-            f"Maximum {MAX_DATE_OPTIONS} date options already reached."
-        )
-        return ConversationHandler.END
+    # Split by comma — support entering multiple dates at once
+    tokens = [t.strip() for t in raw.split(",") if t.strip()]
 
-    label = format_datetime_label(dt)
-    await add_date_option(db, meetup_id, label, to_iso(dt))
+    added = []
+    failed = []
+    skipped_past = []
 
-    # Show all current options
+    for token in tokens:
+        current_count = await count_date_options(db, meetup_id)
+        if current_count >= MAX_DATE_OPTIONS:
+            failed.append(f"{token} (limit reached)")
+            continue
+
+        dt = parse_date_input(token)
+        if dt is None:
+            failed.append(token)
+            continue
+
+        if not is_future_date(dt):
+            skipped_past.append(token)
+            continue
+
+        label = format_datetime_label(dt)
+        await add_date_option(db, meetup_id, label, to_iso(dt))
+        added.append(label)
+
+    # Build reply
     options = await get_date_options(db, meetup_id)
     option_lines = "\n".join(f"  {i+1}. {_esc(o.label)}" for i, o in enumerate(options))
     remaining = MAX_DATE_OPTIONS - len(options)
 
-    await update.message.reply_text(
-        f"✅ Added: <b>{_esc(label)}</b>\n\n"
-        f"<b>Current date options:</b>\n{option_lines}\n\n"
-        f"You can add {remaining} more. Use /suggestdate again, or /startpoll to open voting.",
-        parse_mode="HTML",
-    )
+    lines = []
+    if added:
+        lines.append(f"✅ Added {len(added)} date(s):\n" + "\n".join(f"  • {_esc(l)}" for l in added))
+    if skipped_past:
+        lines.append("⚠️ Skipped (in the past):\n" + "\n".join(f"  • {_esc(t)}" for t in skipped_past))
+    if failed:
+        lines.append(
+            "❌ Couldn't parse:\n" + "\n".join(f"  • {_esc(t)}" for t in failed) +
+            "\n\nTry formats like: <code>16 April 7pm</code> or <code>23 Apr 7:30pm</code>"
+        )
+
+    if not added and not skipped_past:
+        # Nothing worked at all — stay in conversation so user can retry
+        await update.message.reply_text("\n\n".join(lines) or "❌ No valid dates found.", parse_mode="HTML")
+        context.user_data["suggesting_date_for"] = meetup_id
+        return DATE_INPUT
+
+    if options:
+        lines.append(f"\n<b>Current date options:</b>\n{option_lines}")
+        if remaining > 0:
+            lines.append(f"You can add {remaining} more with /suggestdate, or /startpoll to open voting.")
+        else:
+            lines.append("Maximum options reached. Use /startpoll to open voting.")
+
+    await update.message.reply_text("\n\n".join(lines), parse_mode="HTML")
     return ConversationHandler.END
 
 
