@@ -107,15 +107,19 @@ def format_meetup_summary(
     if date_options and meetup.status in ("drafting", "voting"):
         lines.append("<b>Date options:</b>")
         for opt in date_options:
-            count = len(votes_by_option.get(opt.id, []))
-            lines.append(f"  • {_esc(opt.label)} — {count} vote{'s' if count != 1 else ''}")
+            voters = votes_by_option.get(opt.id, [])
+            count = len(voters)
+            voter_str = f" ({', '.join(_esc(n) for n in voters)})" if voters else " (no votes yet)"
+            lines.append(f"  • {_esc(opt.label)} — {count} vote{'s' if count != 1 else ''}{voter_str}")
         lines.append("")
 
     if venues and meetup.status in ("drafting", "voting"):
         lines.append("<b>Venue options:</b>")
         for v in venues:
-            count = len(votes_by_venue.get(v.id, []))
-            lines.append(f"  • {_esc(v.name)} — {count} vote{'s' if count != 1 else ''}")
+            voters = votes_by_venue.get(v.id, [])
+            count = len(voters)
+            voter_str = f" ({', '.join(_esc(n) for n in voters)})" if voters else " (no votes yet)"
+            lines.append(f"  • {_esc(v.name)} — {count} vote{'s' if count != 1 else ''}{voter_str}")
         lines.append("")
 
     if rsvps and meetup.status == "confirmed":
